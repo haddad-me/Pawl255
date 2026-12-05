@@ -1,0 +1,19 @@
+[package]
+name = "cipherwire"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ed25519-dalek = { version = "2.1", features = ["rand_core", "zeroize"] }
+x25519-dalek = { version = "2.0", features = ["static_secrets", "zeroize"] }
+chacha20poly1305 = "0.10"
+hkdf = "0.12"
+hmac = "0.12"
+sha2 = "0.10"
+zeroize = { version = "1.8", features = ["derive"] }
+subtle = "2.6"
+tokio = { version = "1.40", features = ["net", "io-util", "rt-multi-thread", "macros", "sync", "time"] }
+rand = "0.8"
+hex = "0.4"
+thiserror = "1.0"
+
