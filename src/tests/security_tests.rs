@@ -14,7 +14,7 @@ async fn test_valid_handshake_and_bidirectional_chat() {
     let bob = Identity::generate();
     let alice_pk = alice.public_key();
     let bob_pk = bob.public_key();
-    let (mut alice_io, mut bob_io) = duplex(4096);
+    let (alice_io, bob_io) = duplex(4096);
 
     let bob_task = tokio::spawn(async move {
         let (mut br, mut bw) = tokio::io::split(bob_io);
@@ -50,7 +50,7 @@ async fn test_mitm_ephemeral_key_substitution_rejected() {
     let bob = Identity::generate();
     let mitm = Identity::generate();
     let alice_pk = alice.public_key();
-    let (proxy, mut server_io) = duplex(4096);
+    let (proxy, server_io) = duplex(4096);
 
     let server_task = tokio::spawn(async move {
         let (mut sr, mut sw) = tokio::io::split(server_io);
@@ -66,7 +66,7 @@ async fn test_mitm_ephemeral_key_substitution_rejected() {
     m1[1..33].copy_from_slice(&mitm.public_bytes());
     m1[33..65].copy_from_slice(eph.as_bytes());
     m1[65..97].copy_from_slice(&nonce);
-    let sig = mitm.sign(&[b"CIPHERWIRE-v1-INIT".as_slice(), &m1].concat());
+    let sig = mitm.sign(&[b"PAWL255-v1-INIT".as_slice(), &m1].concat());
     let mut body = Vec::new();
     body.extend_from_slice(&m1);
     body.extend_from_slice(&sig.to_bytes());
@@ -79,6 +79,31 @@ async fn test_mitm_ephemeral_key_substitution_rejected() {
         server_task.await.unwrap(),
         Err(Error::InvalidSignature) | Err(Error::InvalidIdentityKey)
     ));
+}
+
+#[tokio::test]
+async fn test_wrong_pinned_identity_rejected() {
+    let alice = Identity::generate();
+    let bob = Identity::generate();
+    let unexpected_bob = Identity::generate();
+    let alice_pk = alice.public_key();
+    let unexpected_bob_pk = unexpected_bob.public_key();
+    let (alice_io, bob_io) = duplex(4096);
+
+    let server_task = tokio::spawn(async move {
+        let (mut br, mut bw) = tokio::io::split(bob_io);
+        server_handshake(&mut br, &mut bw, &bob, &alice_pk).await
+    });
+    let alice_task = tokio::spawn(async move {
+        let (mut ar, mut aw) = tokio::io::split(alice_io);
+        client_handshake(&mut ar, &mut aw, &alice, &unexpected_bob_pk).await
+    });
+
+    assert!(matches!(
+        alice_task.await.unwrap(),
+        Err(Error::InvalidIdentityKey) | Err(Error::InvalidSignature)
+    ));
+    let _ = server_task.await;
 }
 
 #[test]

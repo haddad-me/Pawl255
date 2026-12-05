@@ -14,6 +14,7 @@ pub const PROTOCOL_VERSION: u8 = 1;
 pub const CLIENT_HELLO: u8 = 0x01;
 pub const SERVER_HELLO: u8 = 0x02;
 
+/// Session keys derived only after both identities and the full handshake transcript verify.
 #[derive(Clone)]
 pub struct SessionKeys {
     pub root_key: [u8; 32],
@@ -31,6 +32,7 @@ impl Zeroize for SessionKeys {
     }
 }
 
+/// The result of a successful mutual handshake.
 pub struct HandshakeResult {
     pub keys: SessionKeys,
     pub transcript_hash: [u8; 32],
@@ -57,6 +59,10 @@ fn all_zero(bytes: &[u8]) -> bool {
     result == 0
 }
 
+/// Runs the initiator side of the two-message mutual handshake.
+///
+/// The responder identity is pinned by the caller. Ed25519 verification and the
+/// identity payload check occur before X25519 or HKDF session-key derivation.
 pub async fn client_handshake<R, W>(
     reader: &mut R,
     writer: &mut W,
@@ -74,7 +80,7 @@ where
     let m1_bytes = m1(identity, &local_public, &nonce_a);
     let mut signed_a = Vec::with_capacity(161);
     signed_a.extend_from_slice(&m1_bytes);
-    let sig_a = identity.sign(&[b"CIPHERWIRE-v1-INIT".as_slice(), &m1_bytes].concat());
+    let sig_a = identity.sign(&[b"PAWL255-v1-INIT".as_slice(), &m1_bytes].concat());
     signed_a.extend_from_slice(&sig_a.to_bytes());
     write_frame(writer, &Frame { frame_type: CLIENT_HELLO, body: signed_a }).await?;
 
@@ -89,19 +95,19 @@ where
     let sig_b = Signature::from_bytes(
         &server_frame.body[97..161].try_into().map_err(|_| Error::Malformed)?,
     );
-    let mut transcript_b = Vec::with_capacity(18 + 97 + 64 + 97);
-    transcript_b.extend_from_slice(b"CIPHERWIRE-v1-RESP");
-    transcript_b.extend_from_slice(&m1_bytes);
-    transcript_b.extend_from_slice(&sig_a.to_bytes());
-    transcript_b.extend_from_slice(&m2_bytes);
-    if responder_identity.verify_strict(&transcript_b, &sig_b).is_err() {
-        return Err(Error::InvalidSignature);
-    }
     if m2_bytes[0] != PROTOCOL_VERSION {
         return Err(Error::InvalidVersion);
     }
     if m2_bytes[1..33] != responder_identity.to_bytes() {
         return Err(Error::InvalidIdentityKey);
+    }
+    let mut transcript_b = Vec::with_capacity(18 + 97 + 64 + 97);
+    transcript_b.extend_from_slice(b"PAWL255-v1-RESP");
+    transcript_b.extend_from_slice(&m1_bytes);
+    transcript_b.extend_from_slice(&sig_a.to_bytes());
+    transcript_b.extend_from_slice(&m2_bytes);
+    if responder_identity.verify_strict(&transcript_b, &sig_b).is_err() {
+        return Err(Error::InvalidSignature);
     }
     let peer_public = PublicKey::from(<[u8; 32]>::try_from(&m2_bytes[33..65]).map_err(|_| Error::Malformed)?);
     let shared = local_secret.diffie_hellman(&peer_public);
@@ -138,6 +144,10 @@ where
     Ok(HandshakeResult { keys, transcript_hash })
 }
 
+/// Runs the responder side of the two-message mutual handshake.
+///
+/// The initiator is rejected before ServerHello emission if its pinned Ed25519
+/// identity or domain-separated signature does not match the transcript.
 pub async fn server_handshake<R, W>(
     reader: &mut R,
     writer: &mut W,
@@ -165,7 +175,7 @@ where
     if m1_bytes[1..33] != initiator_identity.to_bytes() {
         return Err(Error::InvalidIdentityKey);
     }
-    if initiator_identity.verify_strict(&[b"CIPHERWIRE-v1-INIT".as_slice(), &m1_bytes].concat(), &sig_a).is_err() {
+    if initiator_identity.verify_strict(&[b"PAWL255-v1-INIT".as_slice(), &m1_bytes].concat(), &sig_a).is_err() {
         return Err(Error::InvalidSignature);
     }
 
@@ -174,7 +184,7 @@ where
     let mut nonce_b = [0u8; 32];
     rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut nonce_b);
     let m2_bytes = m2(identity, &local_public, &nonce_b);
-    let sig_b = identity.sign(&[b"CIPHERWIRE-v1-RESP".as_slice(), &m1_bytes, &sig_a.to_bytes(), &m2_bytes].concat());
+    let sig_b = identity.sign(&[b"PAWL255-v1-RESP".as_slice(), &m1_bytes, &sig_a.to_bytes(), &m2_bytes].concat());
     let mut signed_b = Vec::with_capacity(161);
     signed_b.extend_from_slice(&m2_bytes);
     signed_b.extend_from_slice(&sig_b.to_bytes());

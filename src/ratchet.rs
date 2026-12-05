@@ -13,19 +13,23 @@ pub const DH_RATCHET_INTERVAL: u64 = 10;
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// A root key zeroized when replaced by an ephemeral DH ratchet step.
 #[derive(Clone, Zeroize)]
 pub struct RootKey([u8; 32]);
 
 impl RootKey {
+    /// Imports a 32-byte root key.
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
     }
 
+    /// Returns the root key bytes for HKDF input.
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 }
 
+/// A directional HMAC-SHA256 chain with replay, old-frame, and skipped-key tracking.
 pub struct SymmetricRatchet {
     chain_key: Zeroizing<[u8; 32]>,
     send_counter: u64,
@@ -36,6 +40,7 @@ pub struct SymmetricRatchet {
 }
 
 impl SymmetricRatchet {
+    /// Initializes independent send or receive state from a directional chain key.
     pub fn new(chain_key: [u8; 32]) -> Self {
         Self {
             chain_key: Zeroizing::new(chain_key),
@@ -47,6 +52,8 @@ impl SymmetricRatchet {
         }
     }
 
+    /// Replaces the chain after a DH step while retaining packet counters.
+    /// This method zeroizes old skipped message keys before clearing the cache.
     pub fn set_chain_key(&mut self, key: [u8; 32]) {
         self.chain_key.zeroize();
         *self.chain_key = key;
@@ -54,9 +61,9 @@ impl SymmetricRatchet {
             key.zeroize();
         }
         self.skipped_keys.clear();
-        self.seen.clear();
     }
 
+    /// Derives and zeroizes one per-message key, returning its 64-bit sequence.
     pub fn next_send_key(&mut self) -> ([u8; 32], u64) {
         let counter = self.send_counter;
         self.send_counter = self.send_counter.wrapping_add(1);
@@ -66,6 +73,7 @@ impl SymmetricRatchet {
         (message_key, counter)
     }
 
+    /// Accepts in-window out-of-order counters and rejects replayed/too-old frames.
     pub fn receive_key(&mut self, counter: u64) -> Result<[u8; 32], Error> {
         if self.seen.contains(&counter) {
             return Err(Error::ReplayDetected);
@@ -101,6 +109,7 @@ impl SymmetricRatchet {
         Ok(message_key)
     }
 
+    /// Reports whether this exact sequence number was already authenticated.
     pub fn has_seen(&self, counter: u64) -> bool {
         self.seen.contains(&counter)
     }
@@ -128,6 +137,7 @@ fn derive_chain_step(chain_key: &[u8; 32]) -> ([u8; 32], [u8; 32]) {
     (message_key, next_chain)
 }
 
+/// Encrypts plaintext with ChaCha20-Poly1305 and binds frame header fields as AAD.
 pub fn ratchet_encrypt(
     message_key: &[u8; 32],
     counter: u64,
@@ -151,6 +161,8 @@ pub fn ratchet_encrypt(
     Ok((encrypted[..tag_index].to_vec(), tag))
 }
 
+/// Authenticates and decrypts ciphertext using the exact counter/header AAD.
+/// Any mismatch returns AEAD failure without returning partial plaintext.
 pub fn ratchet_decrypt(
     message_key: &[u8; 32],
     counter: u64,
@@ -177,6 +189,7 @@ fn nonce_for(counter: u64) -> [u8; 12] {
     nonce
 }
 
+/// Builds the 42-byte associated data from frame type, counter, flags, and ratchet key.
 pub fn build_aad(frame_type: u8, counter: u64, flags: u8, ratchet_pk: &[u8; 32]) -> [u8; 42] {
     let mut aad = [0u8; 42];
     aad[0] = frame_type;
@@ -186,6 +199,8 @@ pub fn build_aad(frame_type: u8, counter: u64, flags: u8, ratchet_pk: &[u8; 32])
     aad
 }
 
+/// Performs one ephemeral DH root-step derivation with HKDF-SHA256.
+/// The returned root and directional chain keys provide post-compromise healing.
 pub fn dh_ratchet_keys(
     root_key: &[u8; 32],
     shared_secret: &[u8; 32],

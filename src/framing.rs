@@ -3,12 +3,14 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 pub const MAX_FRAME_SIZE: u32 = 64 * 1024;
 
+/// A decoded length-prefixed Pawl255 frame.
 #[derive(Debug, Clone)]
 pub struct Frame {
     pub frame_type: u8,
     pub body: Vec<u8>,
 }
 
+/// Reads one exact length-prefixed frame and rejects oversized or malformed lengths.
 pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Frame, Error> {
     let mut len_bytes = [0u8; 4];
     match reader.read_exact(&mut len_bytes).await {
@@ -28,6 +30,7 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R) -> Result<Frame, E
     })
 }
 
+/// Writes a complete frame with a 4-byte big-endian length prefix.
 pub async fn write_frame<W: AsyncWrite + Unpin>(
     writer: &mut W,
     frame: &Frame,

@@ -13,6 +13,8 @@ use x25519_dalek::{PublicKey, StaticSecret};
 pub const DATA_MESSAGE: u8 = 0x03;
 pub const CLOSE_NOTIFY: u8 = 0x04;
 
+/// A bidirectional encrypted channel combining two independent symmetric ratchets,
+/// an X25519 DH state, and replay tracking for one established session.
 pub struct EncryptedChannel {
     sending: SymmetricRatchet,
     receiving: SymmetricRatchet,
@@ -20,9 +22,12 @@ pub struct EncryptedChannel {
     local_dh_secret: StaticSecret,
     peer_dh_public: PublicKey,
     initiator: bool,
+    last_received_counter: u64,
 }
 
 impl EncryptedChannel {
+    /// Creates send and receive ratchet directions from an authenticated handshake.
+    /// Root, chain, and ephemeral secret fields remain sensitive and are zeroized on drop.
     pub fn from_keys(keys: SessionKeys, initiator: bool) -> Self {
         let sending_chain = if initiator { keys.initiator_chain } else { keys.responder_chain };
         let receiving_chain = if initiator { keys.responder_chain } else { keys.initiator_chain };
@@ -33,9 +38,17 @@ impl EncryptedChannel {
             local_dh_secret: keys.local_dh_secret,
             peer_dh_public: keys.peer_dh_public,
             initiator,
+            last_received_counter: 0,
         }
     }
 
+    /// Returns the most recently authenticated inbound 64-bit message sequence.
+    pub fn last_received_counter(&self) -> u64 {
+        self.last_received_counter
+    }
+
+    /// Encrypts plaintext into a frame, advances the send ratchet, and every 10th
+    /// message rotates the ephemeral DH key with authenticated header binding.
     pub async fn send_msg<R, W>(&mut self, _reader: &mut R, writer: &mut W, plaintext: &[u8]) -> Result<u64, Error>
     where
         R: tokio::io::AsyncRead + Unpin,
@@ -43,7 +56,7 @@ impl EncryptedChannel {
     {
         let (message_key, counter) = self.sending.next_send_key();
         let mut ratchet_pk = [0u8; 32];
-        let rotate = counter > 0 && counter % DH_RATCHET_INTERVAL == 0;
+        let rotate = (counter + 1) % DH_RATCHET_INTERVAL == 0;
         let mut new_secret = None;
         if rotate {
             let secret = StaticSecret::random_from_rng(&mut OsRng);
@@ -77,16 +90,15 @@ impl EncryptedChannel {
         Ok(counter)
     }
 
+    /// Receives and authenticates the next frame. Replayed, too-old, and AAD-tampered
+    /// frames are rejected. Authenticated CloseNotify frames return `Error::Closed`.
     pub async fn recv_msg<R, W>(&mut self, reader: &mut R, _writer: &mut W) -> Result<Vec<u8>, Error>
     where
         R: tokio::io::AsyncRead + Unpin,
         W: tokio::io::AsyncWrite + Unpin,
     {
         let frame = read_frame(reader).await?;
-        if frame.frame_type == CLOSE_NOTIFY {
-            return Err(Error::Closed);
-        }
-        if frame.frame_type != DATA_MESSAGE {
+        if frame.frame_type != DATA_MESSAGE && frame.frame_type != CLOSE_NOTIFY {
             return Err(Error::FrameTypeMismatch);
         }
         if frame.body.len() < 57 {
@@ -102,12 +114,19 @@ impl EncryptedChannel {
         let plaintext = ratchet_decrypt(
             &message_key,
             counter,
-            DATA_MESSAGE,
+            frame.frame_type,
             flags,
             &ratchet_pk,
             ciphertext,
             &tag,
         )?;
+        self.last_received_counter = counter;
+        if frame.frame_type == CLOSE_NOTIFY {
+            if !plaintext.is_empty() {
+                return Err(Error::Malformed);
+            }
+            return Err(Error::Closed);
+        }
 
         if ratchet_pk != [0u8; 32] {
             let peer_public = PublicKey::from(ratchet_pk);
@@ -127,6 +146,7 @@ impl EncryptedChannel {
         Ok(plaintext)
     }
 
+    /// Sends an authenticated, replay-resistant close notification and advances the ratchet.
     pub async fn close<W: tokio::io::AsyncWrite + Unpin>(&mut self, writer: &mut W) -> Result<(), Error> {
         let (message_key, counter) = self.sending.next_send_key();
         let ratchet_pk = [0u8; 32];

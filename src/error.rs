@@ -1,5 +1,7 @@
 use thiserror::Error;
 
+/// Typed protocol and cryptographic failures. Handshake and frame rejection paths
+/// never return plaintext or partially derived session state.
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("I/O error: {0}")]
